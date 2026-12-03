@@ -4,7 +4,7 @@ import crypto from 'crypto';
  * 驗證 LINE Messaging API Webhook 簽章 (X-Line-Signature HMAC-SHA256)
  */
 export function verifyLineSignature(rawBody: string, signature: string | null): boolean {
-  const secret = process.env.LINE_CHANNEL_SECRET;
+  const secret = process.env.LINE_CHANNEL_SECRET?.trim();
   if (!secret || !signature) return false;
   const hash = crypto
     .createHmac('sha256', secret)
@@ -33,7 +33,7 @@ export async function getGroupMemberProfile(
   groupId: string,
   userId: string
 ): Promise<{ displayName: string; pictureUrl?: string } | null> {
-  const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  const token = process.env.LINE_CHANNEL_ACCESS_TOKEN?.trim();
   if (!token) return null;
   try {
     const res = await fetch(
@@ -50,28 +50,36 @@ export async function getGroupMemberProfile(
 
 /**
  * 向 LINE API 驗證 LIFF idToken，確保客戶只能存取自己的訂單
+ * 自動同時嘗試 NEXT_PUBLIC_LINE_LIFF_ID 前綴與 LINE_LOGIN_CHANNEL_ID，避免環境變數填錯造成驗證失敗
  */
 export async function verifyLiffIdToken(
   idToken: string
 ): Promise<{ lineUserId: string; displayName: string; pictureUrl?: string } | null> {
-  const channelId = process.env.LINE_LOGIN_CHANNEL_ID;
-  if (!channelId || !idToken) return null;
-  try {
-    const body = new URLSearchParams({ id_token: idToken, client_id: channelId });
-    const res = await fetch('https://api.line.me/oauth2/v2.1/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data.sub) return null;
-    return {
-      lineUserId: data.sub as string,
-      displayName: (data.name as string) || data.sub,
-      pictureUrl: data.picture as string | undefined
-    };
-  } catch {
-    return null;
+  if (!idToken) return null;
+
+  const liffPrefix = process.env.NEXT_PUBLIC_LINE_LIFF_ID?.trim().split('-')[0];
+  const envChannelId = process.env.LINE_LOGIN_CHANNEL_ID?.trim();
+  const candidates = Array.from(new Set([liffPrefix, envChannelId].filter(Boolean) as string[]));
+
+  for (const channelId of candidates) {
+    try {
+      const body = new URLSearchParams({ id_token: idToken, client_id: channelId });
+      const res = await fetch('https://api.line.me/oauth2/v2.1/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body
+      });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (!data.sub) continue;
+      return {
+        lineUserId: data.sub as string,
+        displayName: (data.name as string) || data.sub,
+        pictureUrl: data.picture as string | undefined
+      };
+    } catch {
+      // try next candidate
+    }
   }
+  return null;
 }
